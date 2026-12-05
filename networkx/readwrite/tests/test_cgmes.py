@@ -131,7 +131,11 @@ EQ = [
             "PowerTransformerEnd.x": "0",
         },
     ),
-    ("PowerTransformer", "TR3", {"IdentifiedObject.name": "T3"}),
+    (
+        "PowerTransformer",
+        "TR3",
+        {"IdentifiedObject.name": "T3", "Equipment.EquipmentContainer": (R, "SUB1")},
+    ),
     (
         "PowerTransformerEnd",
         "TR3E1",
@@ -263,7 +267,11 @@ def test_nodes(model):
     assert model.nodes["CN2"]["voltage_level"] == "North 110"
     assert model.nodes["CN6"]["substation"] == "South"
     assert model.nodes["CN5"]["nominal_voltage"] == 10.0
-    assert model.nodes["TR3"] == {"kind": "PowerTransformer", "name": "T3"}
+    assert model.nodes["TR3"] == {
+        "kind": "PowerTransformer",
+        "name": "T3",
+        "substation": "North",
+    }
 
 
 def test_single_terminal_equipment(model):
@@ -491,3 +499,210 @@ def test_against_pypowsybl(tmp_path):
         if e["kind"] == "EnergyConsumer"
     ]
     assert len(loads) == len(network.get_loads())
+
+    # The DC side: HVDC lines are edges and converters are nodes, so the
+    # two AC islands of this network are joined.
+    assert kinds.count("DCLineSegment") == len(network.get_hvdc_lines())
+    converters = [n for n, d in G.nodes(data=True) if d["kind"].endswith("Converter")]
+    assert len(converters) == len(
+        network.get_vsc_converter_stations(attributes=["name"])
+    ) + len(network.get_lcc_converter_stations(attributes=["name"]))
+    assert nx.number_connected_components(G) == 1
+    assert (
+        nx.number_connected_components(nx.read_cgmes(tmp_path, include_dc=False)) == 2
+    )
+
+
+DC_EQ = [
+    (
+        "DCConverterUnit",
+        "DCCU1",
+        {
+            "IdentifiedObject.name": "North converter unit",
+            "DCConverterUnit.Substation": (R, "SUB1"),
+        },
+    ),
+    ("DCConverterUnit", "DCCU2", {"DCConverterUnit.Substation": (R, "SUB2")}),
+    (
+        "DCNode",
+        "DCN1",
+        {
+            "IdentifiedObject.name": "pole N",
+            "DCNode.DCEquipmentContainer": (R, "DCCU1"),
+        },
+    ),
+    ("DCNode", "DCN1G", {"DCNode.DCEquipmentContainer": (R, "DCCU1")}),
+    ("DCNode", "DCN2", {"DCNode.DCEquipmentContainer": (R, "DCCU2")}),
+    ("DCNode", "DCN2G", {"DCNode.DCEquipmentContainer": (R, "DCCU2")}),
+    (
+        "VsConverter",
+        "VSC1",
+        {
+            "IdentifiedObject.name": "Converter North",
+            "ACDCConverter.ratedUdc": "320",
+            "Equipment.EquipmentContainer": (R, "DCCU1"),
+        },
+    ),
+    ("VsConverter", "VSC2", {"Equipment.EquipmentContainer": (R, "VL4")}),
+    (
+        "DCLineSegment",
+        "DCL1",
+        {
+            "IdentifiedObject.name": "Cable",
+            "DCLineSegment.resistance": "2.5",
+            "DCLineSegment.length": "120",
+        },
+    ),
+    ("DCGround", "DCG1", {"IdentifiedObject.name": "Electrode"}),
+    (
+        "Terminal",
+        "T_VSC1_AC",
+        {
+            "Terminal.ConductingEquipment": (R, "VSC1"),
+            "Terminal.ConnectivityNode": (R, "CN1"),
+            "ACDCTerminal.sequenceNumber": "1",
+        },
+    ),
+    (
+        "Terminal",
+        "T_VSC2_AC",
+        {
+            "Terminal.ConductingEquipment": (R, "VSC2"),
+            "Terminal.ConnectivityNode": (R, "CN6"),
+            "ACDCTerminal.sequenceNumber": "1",
+        },
+    ),
+]
+for conv, pole, ground in (("VSC1", "DCN1", "DCN1G"), ("VSC2", "DCN2", "DCN2G")):
+    for seq, node in ((1, pole), (2, ground)):
+        DC_EQ.append(
+            (
+                "ACDCConverterDCTerminal",
+                f"T_{conv}_{seq}",
+                {
+                    "ACDCConverterDCTerminal.DCConductingEquipment": (R, conv),
+                    "DCBaseTerminal.DCNode": (R, node),
+                    "ACDCTerminal.sequenceNumber": str(seq),
+                },
+            )
+        )
+for seq, node in ((1, "DCN1"), (2, "DCN2")):
+    DC_EQ.append(
+        (
+            "DCTerminal",
+            f"T_DCL1_{seq}",
+            {
+                "DCTerminal.DCConductingEquipment": (R, "DCL1"),
+                "DCBaseTerminal.DCNode": (R, node),
+                "ACDCTerminal.sequenceNumber": str(seq),
+            },
+        )
+    )
+DC_EQ += [
+    (
+        "DCTerminal",
+        "T_DCG1",
+        {
+            "DCTerminal.DCConductingEquipment": (R, "DCG1"),
+            "DCBaseTerminal.DCNode": (R, "DCN1G"),
+        },
+    ),
+    # A DC terminal without a DC node is ignored.
+    ("DCTerminal", "T_DCG_LOOSE", {"DCTerminal.DCConductingEquipment": (R, "DCG1")}),
+]
+
+
+def dc_model(*extra, **kwargs):
+    docs = [io.BytesIO(document(eq_objects() + DC_EQ))]
+    docs += [io.BytesIO(d) for d in extra]
+    return nx.read_cgmes(*docs, **kwargs)
+
+
+def test_dc_side():
+    G = dc_model()
+    assert G.nodes["DCN1"] == {
+        "kind": "DCNode",
+        "name": "pole N",
+        "dc": True,
+        "dc_container": "North converter unit",
+        "substation": "North",
+    }
+    assert G.nodes["DCN2G"] == {"kind": "DCNode", "dc": True, "substation": "South"}
+    assert G.nodes["DCN1G"]["equipment"] == [
+        {"mrid": "DCG1", "kind": "DCGround", "name": "Electrode", "connected": True}
+    ]
+    assert G.nodes["VSC1"] == {
+        "kind": "VsConverter",
+        "name": "Converter North",
+        "substation": "North",
+        "rated_udc": 320.0,
+    }
+    assert G.nodes["VSC2"] == {"kind": "VsConverter", "substation": "South"}
+    assert {v: d["side"] for _, v, d in G.edges("VSC1", data=True)} == {
+        "CN1": "ac",
+        "DCN1": "dc",
+        "DCN1G": "dc",
+    }
+    assert G.edges["DCN1", "DCN2", "DCL1"] == {
+        "kind": "DCLineSegment",
+        "name": "Cable",
+        "r": 2.5,
+        "length": 120.0,
+        "status": "closed",
+    }
+    # The HVDC link joins the two substations without any AC line.
+    link = ["CN1", "VSC1", "DCN1", "DCN2", "VSC2", "CN6"]
+    assert nx.shortest_path(G.subgraph(link), "CN1", "CN6") == link
+    # AC equipment is unaffected.
+    assert "VSC1" not in [e["mrid"] for e in G.nodes["CN1"]["equipment"]]
+
+
+def test_dc_disconnected_terminal():
+    ssh = ssh_document(
+        [("DCTerminal", "T_DCL1_2", {"ACDCTerminal.connected": "false"})]
+    )
+    G = dc_model(ssh)
+    assert G.edges["DCN1", "DCN2", "DCL1"]["status"] == "open"
+
+
+def test_dc_topological_nodes():
+    tp = [
+        (
+            "DCTopologicalNode",
+            "DCTN1",
+            {
+                "IdentifiedObject.name": "DC bus",
+                "DCTopologicalNode.DCEquipmentContainer": (R, "DCCU1"),
+            },
+        ),
+        ("DCTerminal", "T_DCL1_1", {"DCBaseTerminal.DCTopologicalNode": (R, "DCTN1")}),
+    ]
+    objects = [o for o in eq_objects() + DC_EQ if o[1] != "T_DCL1_1"]
+    objects.append(
+        (
+            "DCTerminal",
+            "T_DCL1_1",
+            {
+                "DCTerminal.DCConductingEquipment": (R, "DCL1"),
+                "ACDCTerminal.sequenceNumber": "1",
+            },
+        )
+    )
+    G = nx.read_cgmes(io.BytesIO(document(objects)), io.BytesIO(document(tp)))
+    assert G.nodes["DCTN1"] == {
+        "kind": "DCTopologicalNode",
+        "name": "DC bus",
+        "dc": True,
+        "dc_container": "North converter unit",
+        "substation": "North",
+    }
+    assert G.has_edge("DCTN1", "DCN2", "DCL1")
+
+
+def test_include_dc_false():
+    G = dc_model(include_dc=False)
+    assert not any(d.get("dc") for _, d in G.nodes(data=True))
+    assert "VSC1" not in G
+    (conv,) = [e for e in G.nodes["CN1"]["equipment"] if e["mrid"] == "VSC1"]
+    assert conv["kind"] == "VsConverter"
+    assert not any(d["kind"] == "DCLineSegment" for *_, d in G.edges(data=True))

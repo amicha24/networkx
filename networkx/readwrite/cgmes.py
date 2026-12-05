@@ -18,10 +18,17 @@ The reader builds a :class:`~networkx.MultiGraph` in which
 - each conducting equipment with two terminals (line segment, switch,
   two-winding transformer, series compensator, ...) is an edge keyed by its
   mRID,
-- equipment with three or more terminals (three-winding transformers) is a
-  node of its own, joined to each of its terminals' nodes, and
+- equipment with three or more terminals (three-winding transformers, and
+  AC/DC converters with their AC terminal and DC terminals) is a node of its
+  own, joined to each of its terminals' nodes, and
 - equipment with a single terminal (loads, generators, shunts, busbar
-  sections, ...) is listed in the ``"equipment"`` attribute of its node.
+  sections, DC grounds, ...) is listed in the ``"equipment"`` attribute of
+  its node.
+
+The DC side of HVDC links is included: DC nodes are nodes with
+``dc=True``, DC line segments are edges between them, and each converter
+joins its AC node to its DC nodes, so an HVDC link appears as a path
+AC node - converter - DC node - DC line - DC node - converter - AC node.
 
 Switch states and terminal connection status are taken from the SSH profile
 when it is given, and from the ``Switch.normalOpen`` attribute of the EQ
@@ -47,6 +54,10 @@ import networkx as nx
 __all__ = ["read_cgmes"]
 
 _RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+_DC_EQUIPMENT_KEYS = (
+    "DCTerminal.DCConductingEquipment",
+    "ACDCConverterDCTerminal.DCConductingEquipment",
+)
 
 
 def _local(tag):
@@ -164,6 +175,34 @@ class _Model:
             return self.get(container, "Bay.VoltageLevel")
         return None
 
+    def equipment_substation(self, equipment):
+        container = self.get(equipment, "Equipment.EquipmentContainer")
+        cls = self.get(container, "class")
+        if cls == "Substation":
+            substation = container
+        elif cls == "DCConverterUnit":
+            substation = self.get(container, "DCConverterUnit.Substation")
+        else:
+            vl = self.voltage_level(container)
+            substation = vl and self.get(vl, "VoltageLevel.Substation")
+        return substation and self.name(substation)
+
+    def dc_node_attrs(self, node):
+        obj = self.get(node)
+        container = obj.get("DCNode.DCEquipmentContainer") or obj.get(
+            "DCTopologicalNode.DCEquipmentContainer"
+        )
+        substation = self.get(container, "DCConverterUnit.Substation")
+        return _clean(
+            {
+                "kind": obj.get("class"),
+                "name": obj.get("IdentifiedObject.name"),
+                "dc": True,
+                "dc_container": container and self.name(container),
+                "substation": substation and self.name(substation),
+            }
+        )
+
     def node_attrs(self, node):
         obj = self.get(node)
         container = obj.get("ConnectivityNode.ConnectivityNodeContainer") or obj.get(
@@ -186,7 +225,7 @@ class _Model:
 
 
 @nx._dispatchable(graphs=None, returns_graph=True)
-def read_cgmes(*sources, collapse_switches=False):
+def read_cgmes(*sources, collapse_switches=False, include_dc=True):
     """Read a CGMES grid model into a multigraph.
 
     Parameters
@@ -203,17 +242,26 @@ def read_cgmes(*sources, collapse_switches=False):
         edges, turning a node-breaker model into a bus-branch view. Each
         merged node keeps the attributes of one of its members and lists all
         of them in ``"connectivity_nodes"``.
+    include_dc : bool, optional (default=True)
+        If True, include DC nodes, DC line segments and the DC side of AC/DC
+        converters. If False, only the AC network is built and converters
+        are listed as single-terminal equipment at their AC node.
 
     Returns
     -------
     G : MultiGraph
         Nodes are labelled by mRID and have the attributes, where known:
 
-        - ``"kind"``: ``"ConnectivityNode"``, ``"TopologicalNode"``, or the
-          class of a three-winding transformer.
+        - ``"kind"``: ``"ConnectivityNode"``, ``"TopologicalNode"``,
+          ``"DCNode"``, ``"DCTopologicalNode"``, or the class of a
+          multi-terminal equipment such as ``"PowerTransformer"`` or
+          ``"VsConverter"``.
         - ``"name"``, ``"voltage_level"``, ``"substation"``: names from the
           model.
         - ``"nominal_voltage"``: in kV.
+        - ``"dc"``: True for DC nodes, which also have ``"dc_container"``,
+          the name of their DC converter unit or DC line.
+        - ``"rated_udc"``: rated DC voltage in kV, for converter nodes.
         - ``"equipment"``: list of dicts describing the single-terminal
           equipment at the node, each with ``"mrid"``, ``"kind"`` (the CIM
           class), ``"name"`` and ``"connected"``.
@@ -228,7 +276,9 @@ def read_cgmes(*sources, collapse_switches=False):
         - ``"switch"``: True for switches.
         - ``"normal_open"``: the normal state of a switch.
         - ``"r"``, ``"x"`` (ohm), ``"length"`` (km) and
-          ``"nominal_voltage"`` (kV) for line segments, when given.
+          ``"nominal_voltage"`` (kV) for line segments, when given; DC line
+          segments have ``"r"`` and ``"length"``.
+        - ``"side"``: ``"ac"`` or ``"dc"`` on the edges of a converter.
         - ``"rated_u"`` (kV) and ``"r"``, ``"x"`` for transformer windings,
           when given. A two-winding transformer edge has ``"rated_u"`` as a
           tuple ordered by terminal sequence number.
@@ -251,8 +301,8 @@ def read_cgmes(*sources, collapse_switches=False):
     ``rdf:about="urn:uuid:..."``, and are normalized to the bare mRID.
     Class and property names are matched without their namespace.
 
-    DC equipment (DC nodes and terminals) is not represented. AC/DC
-    converters appear as single-terminal equipment at their AC node.
+    DC switches and the DC topology of bus-branch models
+    (``DCTopologicalNode``) are read like their AC counterparts.
 
     The analysis functions in :mod:`networkx.algorithms.distribution_grids`
     need a simple graph. Convert with ``nx.Graph(G)`` only after checking
@@ -285,12 +335,20 @@ def read_cgmes(*sources, collapse_switches=False):
 
     terminals = defaultdict(list)
     for mrid, obj in objects.items():
-        equipment = obj.get("Terminal.ConductingEquipment")
-        if obj["class"] != "Terminal" or equipment is None:
+        if obj["class"] == "Terminal" and "Terminal.ConductingEquipment" in obj:
+            dc = False
+            equipment = obj["Terminal.ConductingEquipment"]
+            node = obj.get("Terminal.ConnectivityNode") or obj.get(
+                "Terminal.TopologicalNode"
+            )
+        elif include_dc and any(k in obj for k in _DC_EQUIPMENT_KEYS):
+            dc = True
+            equipment = next(obj[k] for k in _DC_EQUIPMENT_KEYS if k in obj)
+            node = obj.get("DCBaseTerminal.DCNode") or obj.get(
+                "DCBaseTerminal.DCTopologicalNode"
+            )
+        else:
             continue
-        node = obj.get("Terminal.ConnectivityNode") or obj.get(
-            "Terminal.TopologicalNode"
-        )
         if node is None:
             continue
         try:
@@ -298,7 +356,8 @@ def read_cgmes(*sources, collapse_switches=False):
         except ValueError:
             seq = 0
         connected = _bool(obj, "ACDCTerminal.connected") is not False
-        terminals[equipment].append((seq, mrid, node, connected))
+        # AC terminals sort before DC terminals of the same equipment.
+        terminals[equipment].append((dc, seq, mrid, node, connected))
     if not terminals:
         raise nx.NetworkXError(
             "no terminal could be placed on a node; include the EQ profile "
@@ -311,9 +370,10 @@ def read_cgmes(*sources, collapse_switches=False):
             windings[obj["TransformerEnd.Terminal"]] = obj
 
     G = nx.MultiGraph()
-    nodes = {node for terms in terminals.values() for _, _, node, _ in terms}
-    for node in sorted(nodes):
-        G.add_node(node, **model.node_attrs(node))
+    nodes = {(node, dc) for terms in terminals.values() for dc, _, _, node, _ in terms}
+    for node, dc in sorted(nodes, key=str):
+        attrs = model.dc_node_attrs(node) if dc else model.node_attrs(node)
+        G.add_node(node, **attrs)
 
     for equipment, terms in terminals.items():
         terms.sort()
@@ -324,7 +384,7 @@ def read_cgmes(*sources, collapse_switches=False):
         connected = all(c for *_, c in terms)
 
         if len(terms) == 1:
-            node = terms[0][2]
+            node = terms[0][3]
             entry = {"mrid": equipment, **info, "connected": connected}
             G.nodes[node].setdefault("equipment", []).append(entry)
             continue
@@ -344,9 +404,13 @@ def read_cgmes(*sources, collapse_switches=False):
         attrs.update(
             _clean(
                 {
-                    "r": _float(obj, "ACLineSegment.r"),
+                    "r": _float(obj, "ACLineSegment.r")
+                    if "ACLineSegment.r" in obj
+                    else _float(obj, "DCLineSegment.resistance"),
                     "x": _float(obj, "ACLineSegment.x"),
-                    "length": _float(obj, "Conductor.length"),
+                    "length": _float(obj, "Conductor.length")
+                    if "Conductor.length" in obj
+                    else _float(obj, "DCLineSegment.length"),
                     "nominal_voltage": model.nominal_voltage(
                         obj.get("ConductingEquipment.BaseVoltage")
                     ),
@@ -355,7 +419,7 @@ def read_cgmes(*sources, collapse_switches=False):
         )
         attrs["status"] = "open" if is_open else "closed"
 
-        ends = [windings.get(t) for _, t, _, _ in terms]
+        ends = [windings.get(t) for _, _, t, _, _ in terms]
         if len(terms) == 2:
             if any(ends):
                 rated = tuple(
@@ -368,17 +432,28 @@ def read_cgmes(*sources, collapse_switches=False):
                     attrs["r"] = sum(r for r in rs if r is not None)
                 if any(x is not None for x in xs):
                     attrs["x"] = sum(x for x in xs if x is not None)
-            G.add_edge(terms[0][2], terms[1][2], key=equipment, **attrs)
+            G.add_edge(terms[0][3], terms[1][3], key=equipment, **attrs)
             continue
 
         # Three or more terminals: a star point for the equipment itself.
-        G.add_node(equipment, **info)
-        for (_, _, node, _), end in zip(terms, ends):
+        G.add_node(
+            equipment,
+            **info,
+            **_clean(
+                {
+                    "substation": model.equipment_substation(equipment),
+                    "rated_udc": _float(obj, "ACDCConverter.ratedUdc"),
+                }
+            ),
+        )
+        mixed = len({dc for dc, *_ in terms}) == 2
+        for (dc, _, _, node, _), end in zip(terms, ends):
             winding = _clean(
                 {
                     "rated_u": _float(end or {}, "PowerTransformerEnd.ratedU"),
                     "r": _float(end or {}, "PowerTransformerEnd.r"),
                     "x": _float(end or {}, "PowerTransformerEnd.x"),
+                    "side": ("dc" if dc else "ac") if mixed else None,
                 }
             )
             G.add_edge(equipment, node, key=equipment, **attrs, **winding)
