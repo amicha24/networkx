@@ -12,6 +12,7 @@ Algorithms
    approximation
    assortativity
    asteroidal
+   attack_paths
    bipartite
    boundary
    bridges
