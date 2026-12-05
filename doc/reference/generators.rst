@@ -235,6 +235,15 @@ AS graph
    random_internet_as_graph
 
 
+Distribution Grids
+------------------
+.. automodule:: networkx.generators.distribution_grids
+.. autosummary::
+   :toctree: generated/
+
+   random_distribution_feeder_graph
+
+
 Intersection
 ------------
 .. automodule:: networkx.generators.intersection

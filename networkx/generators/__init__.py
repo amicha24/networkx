@@ -9,6 +9,7 @@ from networkx.generators.cographs import *
 from networkx.generators.community import *
 from networkx.generators.degree_seq import *
 from networkx.generators.directed import *
+from networkx.generators.distribution_grids import *
 from networkx.generators.duplication import *
 from networkx.generators.ego import *
 from networkx.generators.expanders import *
