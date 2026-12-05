@@ -34,6 +34,7 @@ Algorithms
    dag
    distance_measures
    distance_regular
+   distribution_grids
    dominance
    dominating
    efficiency_measures

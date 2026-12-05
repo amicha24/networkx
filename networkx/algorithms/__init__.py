@@ -19,6 +19,7 @@ from networkx.algorithms.d_separation import *
 from networkx.algorithms.dag import *
 from networkx.algorithms.distance_measures import *
 from networkx.algorithms.distance_regular import *
+from networkx.algorithms.distribution_grids import *
 from networkx.algorithms.dominance import *
 from networkx.algorithms.dominating import *
 from networkx.algorithms.efficiency_measures import *
