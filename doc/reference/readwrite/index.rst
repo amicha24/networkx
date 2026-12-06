@@ -9,6 +9,7 @@ Reading and writing graphs
 
    adjlist
    cgmes
+   pandapower
    multiline_adjlist
    dot
    edgelist
