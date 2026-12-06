@@ -27,11 +27,25 @@ def export_cgmes(net, path):
 
     (vl_es, bus_es), (vl_fr, bus_fr) = vl_of("Catalonia"), vl_of("France")
     p.create_vsc_converter_stations(
-        id=["VSC_ES", "VSC_FR"], name=["INELFE converter Spain", "INELFE converter France"],
-        voltage_level_id=[vl_es, vl_fr], bus_id=[bus_es, bus_fr], loss_factor=[0.5, 0.5],
-        voltage_regulator_on=[False, False], target_v=[400, 400], target_q=[0, 0])
-    p.create_hvdc_lines(id="HVDC_INELFE", name="HVDC INELFE", converter_station1_id="VSC_ES",
-                        converter_station2_id="VSC_FR", r=1.0, nominal_v=320, max_p=2000,
-                        target_p=1000, converters_mode="SIDE_1_RECTIFIER_SIDE_2_INVERTER")
+        id=["VSC_ES", "VSC_FR"],
+        name=["INELFE converter Spain", "INELFE converter France"],
+        voltage_level_id=[vl_es, vl_fr],
+        bus_id=[bus_es, bus_fr],
+        loss_factor=[0.5, 0.5],
+        voltage_regulator_on=[False, False],
+        target_v=[400, 400],
+        target_q=[0, 0],
+    )
+    p.create_hvdc_lines(
+        id="HVDC_INELFE",
+        name="HVDC INELFE",
+        converter_station1_id="VSC_ES",
+        converter_station2_id="VSC_FR",
+        r=1.0,
+        nominal_v=320,
+        max_p=2000,
+        target_p=1000,
+        converters_mode="SIDE_1_RECTIFIER_SIDE_2_INVERTER",
+    )
     p.save(str(path), format="CGMES")
     return p

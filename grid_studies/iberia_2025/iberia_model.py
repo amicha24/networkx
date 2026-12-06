@@ -56,10 +56,20 @@ AC_TIES = {("France", "Catalonia"), ("France", "Basque")}
 
 # Demand (MW) per node; Morocco is an export modelled as a load.
 LOADS = {
-    "Catalonia": 4000, "Aragon": 800, "Basque": 1500, "Castilla": 900,
-    "Galicia": 900, "Madrid": 4800, "Extremadura": 400, "Seville": 1800,
-    "Granada": 500, "Murcia": 900, "Valencia": 2600, "Porto": 1500,
-    "Lisbon": 2800, "Morocco link": 800,
+    "Catalonia": 4000,
+    "Aragon": 800,
+    "Basque": 1500,
+    "Castilla": 900,
+    "Galicia": 900,
+    "Madrid": 4800,
+    "Extremadura": 400,
+    "Seville": 1800,
+    "Granada": 500,
+    "Murcia": 900,
+    "Valencia": 2600,
+    "Porto": 1500,
+    "Lisbon": 2800,
+    "Morocco link": 800,
 }
 
 # Synchronous units in voltage control: (node, MW, q_min Mvar, q_max, region)
@@ -75,8 +85,7 @@ SYNC = [
 ]
 # What the Spanish units could absorb if they met their reference
 # (used in the "recommendations" case).
-SYNC_FULL_Q_LO = {"Almaraz nuclear": -900, "Valencia CCGT": -350,
-                  "Seville CCGT": -300}
+SYNC_FULL_Q_LO = {"Almaraz nuclear": -900, "Valencia CCGT": -350, "Seville CCGT": -300}
 
 # Renewables in fixed power factor: (node, MW, kind, trip voltage pu, name)
 # They absorb reactive power in proportion to their output (tan phi 0.2).
@@ -107,11 +116,18 @@ RES_SCALE = 1.25  # scales the renewable list to an export of about 3.5 GW
 # were switched out during the earlier low-voltage phase and needed manual
 # reconnection.
 REACTORS = [
-    ("Madrid", 400, True), ("Aragon", 300, True), ("Castilla", 300, True),
-    ("Catalonia", 300, True), ("Valencia", 300, True), ("Galicia", 200, True),
-    ("Seville", 300, True), ("Basque", 200, True),
+    ("Madrid", 400, True),
+    ("Aragon", 300, True),
+    ("Castilla", 300, True),
+    ("Catalonia", 300, True),
+    ("Valencia", 300, True),
+    ("Galicia", 200, True),
+    ("Seville", 300, True),
+    ("Basque", 200, True),
     # switched out during the low-voltage phase, manual reconnection pending
-    ("Extremadura", 300, False), ("Granada", 200, False), ("Murcia", 200, False),
+    ("Extremadura", 300, False),
+    ("Granada", 200, False),
+    ("Murcia", 200, False),
 ]
 
 HVDC_EXPORT_MW = 1000
@@ -125,19 +141,44 @@ def build():
     for name, (lon, lat) in NODES.items():
         b[name] = pp.create_bus(net, vn_kv=400, name=name, geodata=(lon, lat))
     # 220 kV bus behind the Granada 400/220 kV transformer
-    b["Granada 220"] = pp.create_bus(net, vn_kv=220, name="Granada 220",
-                                     geodata=(-3.4, 37.0))
+    b["Granada 220"] = pp.create_bus(
+        net, vn_kv=220, name="Granada 220", geodata=(-3.4, 37.0)
+    )
     pp.create_transformer_from_parameters(
-        net, b["Granada"], b["Granada 220"], sn_mva=600, vn_hv_kv=400, vn_lv_kv=220,
-        vk_percent=12, vkr_percent=0.3, pfe_kw=0, i0_percent=0, name="Granada 400/220")
+        net,
+        b["Granada"],
+        b["Granada 220"],
+        sn_mva=600,
+        vn_hv_kv=400,
+        vn_lv_kv=220,
+        vk_percent=12,
+        vkr_percent=0.3,
+        pfe_kw=0,
+        i0_percent=0,
+        name="Granada 400/220",
+    )
     pp.create_ext_grid(net, b["France"], vm_pu=1.02, name="Continental Europe")
     for f, t, km, n in LINES:
         pp.create_line_from_parameters(
-            net, b[f], b[t], length_km=km, r_ohm_per_km=0.03, x_ohm_per_km=0.31,
-            c_nf_per_km=12.5, max_i_ka=2.0, parallel=3 * n, name=f"{f} - {t}")
+            net,
+            b[f],
+            b[t],
+            length_km=km,
+            r_ohm_per_km=0.03,
+            x_ohm_per_km=0.31,
+            c_nf_per_km=12.5,
+            max_i_ka=2.0,
+            parallel=3 * n,
+            name=f"{f} - {t}",
+        )
     for node, p in LOADS.items():
-        pp.create_load(net, b[node], p_mw=p, q_mvar=LOAD_TAN * p if node != "Morocco link"
-                       else 0.0, name=f"{node} demand")
+        pp.create_load(
+            net,
+            b[node],
+            p_mw=p,
+            q_mvar=LOAD_TAN * p if node != "Morocco link" else 0.0,
+            name=f"{node} demand",
+        )
     for node, p, qmin, qmax, region, name in SYNC:
         g = pp.create_gen(net, b[node], p_mw=p, vm_pu=VSET, name=name)
         net.gen.loc[g, ["q_lo", "q_hi"]] = [qmin, qmax]
@@ -154,21 +195,39 @@ def build():
         offsets = [0.0] if single else [-0.009, -0.003, 0.003, 0.009]
         for k, off in enumerate(offsets):
             unit = name if single else f"{name} {k + 1}"
-            i = pp.create_sgen(net, bus, p_mw=p / len(offsets),
-                               q_mvar=-TAN_PHI * p / len(offsets), name=unit, type=kind)
+            i = pp.create_sgen(
+                net,
+                bus,
+                p_mw=p / len(offsets),
+                q_mvar=-TAN_PHI * p / len(offsets),
+                name=unit,
+                type=kind,
+            )
             net.sgen.loc[i, "trip_pu"] = trip + off
             net.sgen.loc[i, "group"] = name
             # The Granada transformer protection sees the 400 kV side.
             net.sgen.loc[i, "measure_bus"] = b[node]
     for node, q, on in REACTORS:
-        pp.create_shunt(net, b[node], q_mvar=q, p_mw=0, in_service=on,
-                        name=f"{node} reactor")
+        pp.create_shunt(
+            net, b[node], q_mvar=q, p_mw=0, in_service=on, name=f"{node} reactor"
+        )
     # Constant-power HVDC with no reactive support: a 1 GW withdrawal in
     # Catalonia and an injection in France (1 % losses).
-    pp.create_load(net, b["Catalonia"], p_mw=HVDC_EXPORT_MW, q_mvar=0,
-                   name="HVDC INELFE converter (Spain)")
-    pp.create_sgen(net, b["France"], p_mw=0.99 * HVDC_EXPORT_MW, q_mvar=0,
-                   name="HVDC INELFE converter (France)", type="hvdc")
+    pp.create_load(
+        net,
+        b["Catalonia"],
+        p_mw=HVDC_EXPORT_MW,
+        q_mvar=0,
+        name="HVDC INELFE converter (Spain)",
+    )
+    pp.create_sgen(
+        net,
+        b["France"],
+        p_mw=0.99 * HVDC_EXPORT_MW,
+        q_mvar=0,
+        name="HVDC INELFE converter (France)",
+        type="hvdc",
+    )
     net.sgen.loc[net.sgen.type == "hvdc", "trip_pu"] = 9.9
     return net, b
 
@@ -203,7 +262,9 @@ def solve(net, qv_droop=None, max_rounds=300):
         old = net.sgen.q_mvar.to_numpy()
         if qv_droop is not None:
             v = net.res_bus.vm_pu.loc[net.sgen.bus].to_numpy()
-            target = np.clip(-TAN_PHI * p - qv_droop * p * (v - VSET), -0.33 * p, 0.33 * p)
+            target = np.clip(
+                -TAN_PHI * p - qv_droop * p * (v - VSET), -0.33 * p, 0.33 * p
+            )
             new = np.where(rm, old + 0.5 * (target - old), old)
         else:
             new = np.where(rm, -TAN_PHI * p, old)
@@ -232,16 +293,25 @@ def solve(net, qv_droop=None, max_rounds=300):
             if worst is not None:
                 g = worst
                 q = net.res_gen.at[g, "q_mvar"]
-                lim = net.gen.at[g, "q_lo"] if q < net.gen.at[g, "q_lo"] else net.gen.at[g, "q_hi"]
+                lim = (
+                    net.gen.at[g, "q_lo"]
+                    if q < net.gen.at[g, "q_lo"]
+                    else net.gen.at[g, "q_hi"]
+                )
                 net.gen.at[g, "in_service"] = False
                 old = net.sgen.index[(net.sgen.type == "pinned") & (net.sgen.gen == g)]
                 if len(old):
                     i = old[0]
                     net.sgen.loc[i, ["q_mvar", "in_service"]] = [q, True]
                 else:
-                    i = pp.create_sgen(net, net.gen.at[g, "bus"], p_mw=net.gen.at[g, "p_mw"],
-                                       q_mvar=q, type="pinned",
-                                       name=f"{net.gen.at[g, 'name']} (at Q limit)")
+                    i = pp.create_sgen(
+                        net,
+                        net.gen.at[g, "bus"],
+                        p_mw=net.gen.at[g, "p_mw"],
+                        q_mvar=q,
+                        type="pinned",
+                        name=f"{net.gen.at[g, 'name']} (at Q limit)",
+                    )
                     net.sgen.at[i, "gen"] = g
                 if DEBUG:
                     print("pin", net.gen.at[g, "name"], round(float(q)), "->", lim)
@@ -250,7 +320,9 @@ def solve(net, qv_droop=None, max_rounds=300):
                 for qq in np.linspace(q, lim, max(2, int(abs(lim - q) // 20) + 2))[1:]:
                     net.sgen.at[i, "q_mvar"] = qq
                     try:
-                        pp.runpp(net, max_iteration=50, init="results", enforce_q_lims=False)
+                        pp.runpp(
+                            net, max_iteration=50, init="results", enforce_q_lims=False
+                        )
                     except pp.LoadflowNotConverged:
                         raise VoltageRunaway(net.gen.at[g, "name"]) from None
                 changed = True
@@ -264,8 +336,9 @@ def unit_q(net):
     out = {}
     for g in net.gen.index:
         name = net.gen.at[g, "name"]
-        pin = net.sgen.index[(net.sgen.type == "pinned") & (net.sgen.gen == g)
-                             & net.sgen.in_service]
+        pin = net.sgen.index[
+            (net.sgen.type == "pinned") & (net.sgen.gen == g) & net.sgen.in_service
+        ]
         if len(pin):
             out[name] = (float(net.sgen.at[pin[0], "q_mvar"]), "limit")
         elif net.gen.at[g, "in_service"]:
