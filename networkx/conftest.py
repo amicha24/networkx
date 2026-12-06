@@ -12,6 +12,7 @@ General guidelines for writing good tests:
 
 """
 
+import importlib.util
 import os
 import subprocess
 import warnings
@@ -210,6 +211,9 @@ try:
 except ImportError:
     has_lxml = False
 
+# Only check for pandapower: importing it is slow and it is not needed here.
+has_pandapower = importlib.util.find_spec("pandapower") is not None
+
 
 # List of files that pytest should ignore
 
@@ -277,6 +281,7 @@ needs_pygraphviz = ["drawing/nx_agraph.py"]
 needs_pydot = ["drawing/nx_pydot.py"]
 needs_sympy = ["algorithms/polynomials.py"]
 needs_lxml = ["readwrite/graphml.py"]
+needs_pandapower = ["readwrite/pandapower_net.py"]
 
 if not has_numpy:
     collect_ignore += needs_numpy
@@ -294,3 +299,5 @@ if not has_sympy:
     collect_ignore += needs_sympy
 if not has_lxml:
     collect_ignore += needs_lxml
+if not has_pandapower:
+    collect_ignore += needs_pandapower
