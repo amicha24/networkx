@@ -9,7 +9,8 @@ MV buses, 181 cable/overhead sections, 6 normally-open tie switches).
    flow in pandapower, for a high-load and a high-PV scenario, and checked
    against voltage (0.9-1.1 pu) and loading (100 %) limits.
 
-Writes results.json and PNG figures to the output directory given as the
+The network is converted with nx.from_pandapower. Writes results.json and
+PNG figures to the output directory given as the
 first argument (default out/).
 """
 
@@ -40,34 +41,15 @@ def log(line=""):
 
 
 # --------------------------------------------------------------------------
-# Build the networkx graph from the pandapower net
+# The networkx graph: nx.from_pandapower, then the MV part on its own
 # --------------------------------------------------------------------------
-def to_graph(net):
-    """MV part of a pandapower net as a status graph for distribution_grids.
-
-    Nodes are MV buses; edges are lines, with status "open" when a line
-    switch is open or the line is out of service. Sources are the MV
-    busbars fed by the HV/MV transformers.
-    """
-    mv = set(net.bus.index[net.bus.vn_kv < 50])
-    open_lines = set(net.switch.element[(net.switch.et == "l") & ~net.switch.closed])
-    G = nx.Graph()
-    G.add_nodes_from(mv)
-    for i, row in net.line.iterrows():
-        status = "open" if i in open_lines or not row.in_service else "closed"
-        G.add_edge(
-            row.from_bus, row.to_bus, line=i, status=status, length=row.length_km
-        )
-    G.graph["substation"] = sorted(net.trafo.lv_bus)
-    return G
-
-
-def line_switches(net, line):
-    return net.switch.index[(net.switch.et == "l") & (net.switch.element == line)]
-
-
 net = pn.mv_oberrhein(scenario="load")
-G = to_graph(net)
+full = nx.from_pandapower(net)
+# The external grids sit on the 110 kV side. To study the MV feeders, keep
+# the MV buses and feed them from the transformers' low-voltage buses.
+mv_buses = [n for n, kv in full.nodes(data="vn_kv") if kv < 50]
+G = full.subgraph(mv_buses).copy()
+G.graph["substation"] = sorted(net.trafo.lv_bus.tolist())
 sources = G.graph["substation"]
 ties = [(u, v) for u, v, s in G.edges(data="status") if s == "open"]
 heads = nx.trace_feeders(G)
@@ -79,7 +61,11 @@ log(
     f"{len(net.sgen)} PV units"
 )
 log(
-    f"    to_graph(net)      -> {G.number_of_nodes()} MV buses, "
+    f"    from_pandapower    -> {len(full)} buses, {full.number_of_edges()} "
+    f"branches, external grids at {full.graph['substation']}"
+)
+log(
+    f"    MV part            -> {G.number_of_nodes()} MV buses, "
     f"{G.number_of_edges()} sections, {len(ties)} open ties, sources {sources}"
 )
 log(
@@ -108,7 +94,7 @@ base_unsupplied = pp_unsupplied(net)
 t0 = time.perf_counter()
 pp_interrupted = {}
 for u, v in cont:
-    line = G.edges[u, v]["line"]
+    line = G.edges[u, v]["index"]
     net.line.at[line, "in_service"] = False
     pp_interrupted[(u, v)] = pp_unsupplied(net) - base_unsupplied
     net.line.at[line, "in_service"] = True
@@ -117,11 +103,11 @@ t_pp_int = time.perf_counter() - t0
 t0 = time.perf_counter()
 pp_restored = {}
 for u, v in cont:
-    line = G.edges[u, v]["line"]
+    line = G.edges[u, v]["index"]
     net.line.at[line, "in_service"] = False
     ok = []
     for a, b in ties:
-        sw = line_switches(net, G.edges[a, b]["line"])
+        sw = G.edges[a, b]["switches"]
         before = net.switch.loc[sw, "closed"].copy()
         net.switch.loc[sw, "closed"] = True
         if not (pp_unsupplied(net) - base_unsupplied):
@@ -159,8 +145,8 @@ log(
 # --------------------------------------------------------------------------
 # 3. Power-flow check of every topological restoration
 # --------------------------------------------------------------------------
-def flow_case(net, line, tie_line):
-    sw = line_switches(net, tie_line)
+def flow_case(net, line, sw):
+    """Load flow with `line` out of service and the tie switches `sw` closed."""
     before = net.switch.loc[sw, "closed"].copy()
     net.line.at[line, "in_service"] = False
     net.switch.loc[sw, "closed"] = True
@@ -210,7 +196,7 @@ for scenario in ("load", "generation"):
     t0 = time.perf_counter()
     for s in restorable:
         for tie in cont[s]["restored_by"]:
-            r = flow_case(n, G.edges[s]["line"], G.edges[tie]["line"])
+            r = flow_case(n, G.edges[s]["index"], G.edges[tie]["switches"])
             results[(scenario, s, tie)] = r
     elapsed = time.perf_counter() - t0
     rows = [(s, t, r) for (sc, s, t), r in results.items() if sc == scenario]
@@ -327,7 +313,7 @@ def title(fig, t, sub):
     fig.text(0.02, 0.915, sub, fontsize=10.5, color=INK_2)
 
 
-tie_lines = {G.edges[t]["line"] for t in ties}
+tie_lines = {G.edges[t]["index"] for t in ties}
 
 # Figure 1: the grid as converted, coloured by supplying substation.
 fig, ax = plt.subplots(figsize=(11, 9))
@@ -525,7 +511,7 @@ worst_key = min(
 )
 _, w_sec, w_tie = worst_key
 w = results[worst_key]
-w_line, w_tie_line = G.edges[w_sec]["line"], G.edges[w_tie]["line"]
+w_line, w_tie_line = G.edges[w_sec]["index"], G.edges[w_tie]["index"]
 ramp = LinearSegmentedColormap.from_list(
     "drop", ["#cce3fd", "#84b9f3", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"][::-1]
 )

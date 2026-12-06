@@ -3,10 +3,10 @@
 This study compares the `distribution_grids` functions with pandapower on
 pandapower's MV Oberrhein network (`pandapower.networks.mv_oberrhein`).
 That network has two 110/20 kV substations and six normally-open tie
-switches. `to_graph` in the script turns the MV part into a status graph:
-MV buses are nodes, lines are edges, and a line is "open" when its line
-switch is open or it is out of service. The MV busbars of the two
-transformers are the sources.
+switches. `nx.from_pandapower` converts it: buses are nodes, lines and
+transformers are edges, and a line is "open" when one of its switches is
+open. The study keeps the MV buses and feeds them from the transformers'
+low-voltage buses, as in the example in the `from_pandapower` docstring.
 
 1. Topology: for every closed section, `section_contingencies` and
    `pandapower.topology.unsupplied_buses` are compared on which buses are
